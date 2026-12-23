@@ -1,0 +1,179 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum FailureReason {
+  unreachable
+  wrong_address
+  not_ordered
+  refused
+  cod_not_ready
+  future_delivery
+  other
+}
+
+enum Language {
+  en
+  hi
+  hinglish
+  ta
+}
+
+enum ShipmentStatus {
+  ndr_open
+  contacted
+  awaiting_confirmation
+  rescheduled
+  address_updated
+  converted_prepaid
+  rto_confirmed
+  opted_out
+  closed
+}
+
+enum ConversationState {
+  active
+  awaiting_confirmation
+  human_takeover
+  resolved
+  opted_out
+  closed_abusive
+  closed_refused
+}
+
+enum MessageRole {
+  customer
+  agent
+  human_ops
+  system
+}
+
+enum TimelineEventType {
+  ndr_received
+  message_sent
+  customer_replied
+  reminder_sent
+  pincode_checked
+  tms_updated
+  human_takeover
+  opted_out
+}
+
+model BrandConfig {
+  id                 String   @id @default(cuid())
+  brandCode          String   @unique
+  displayName        String
+  defaultLanguage    Language @default(en)
+  reminderDelayHours Int      @default(4)
+  allowPrepaidSwitch Boolean  @default(true)
+  supportPhoneMasked String?
+  toneGuidelines     String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  shipments          Shipment[]
+}
+
+model Shipment {
+  id                 String         @id @default(cuid())
+  awb                String         @unique
+  brandId            String?
+  brand              BrandConfig?   @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  brandName          String?
+  failureReason      FailureReason
+  rawReasonCode      String?
+  courierRemark      String?
+  attemptNo          Int            @default(1)
+  attemptedAt        DateTime?
+  language           Language       @default(en)
+  status             ShipmentStatus @default(ndr_open)
+
+  // Raw PII stored only for UI/TMS write-backs; ALWAYS masked before LLM prompts and logs
+  customerName       String?
+  customerPhone      String?
+  addressLine1       String?
+  landmark           String?
+  city               String?
+  pincode            String?
+  paymentMode        String         @default("COD")
+  codAmountInr       Int?
+  itemsJson          Json?
+
+  // Structured recovery outcome
+  outcomeType        String?
+  reattemptDate      String?
+  reattemptSlot      String?
+  pincodeServiceable Boolean?
+  rtoReason          String?
+
+  // Ops Console metrics timestamps
+  firstContactedAt   DateTime?
+  resolvedAt         DateTime?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  conversations      Conversation[]
+  timelineEvents     TimelineEvent[]
+
+  @@index([status, failureReason, language])
+  @@index([brandId])
+  @@index([brandName])
+}
+
+model Conversation {
+  id                  String            @id @default(cuid())
+  shipmentId          String
+  shipment            Shipment          @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  state               ConversationState @default(active)
+  language            Language          @default(en)
+  humanTakeover       Boolean           @default(false)
+  reminderSent        Boolean           @default(false)
+  reminderDueAt       DateTime?
+  pendingActionJson   Json?
+  isEval              Boolean           @default(false)
+  // Server-side AES-256-GCM encrypted eval TMS key for multi-turn write-back; never returned or logged
+  tmsApiKeyEnc        String?
+  lastCustomerReplyAt DateTime?
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  messages            Message[]
+  timelineEvents      TimelineEvent[]
+
+  @@index([shipmentId])
+  @@index([state, reminderDueAt])
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  role           MessageRole
+  text           String
+  maskedText     String?
+  metadata       Json?
+  createdAt      DateTime     @default(now())
+
+  @@index([conversationId, createdAt])
+}
+
+model TimelineEvent {
+  id             String            @id @default(cuid())
+  shipmentId     String
+  shipment       Shipment          @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  conversationId String?
+  conversation   Conversation?     @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  type           TimelineEventType
+  summary        String
+  payload        Json?
+  idempotencyKey String?           @unique
+  createdAt      DateTime          @default(now())
+
+  @@index([shipmentId, createdAt])
+  @@index([type])
+}
