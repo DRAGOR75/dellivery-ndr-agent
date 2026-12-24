@@ -7,6 +7,8 @@ export interface LlmIntentRequest {
   validDates: string[];
   hasPendingAction: boolean;
   pendingActionSummary?: string;
+  toneGuidelines?: string | null;
+  allowPrepaidSwitch?: boolean;
   maskedHistory: Array<{ role: "customer" | "agent"; text: string }>;
   maskedCustomerMessage: string;
 }
@@ -25,6 +27,8 @@ export interface LlmIntentResult {
   date?: string | null;
   slot?: DeliverySlot | null;
   pincode?: string | null;
+  line1?: string | null;
+  landmark?: string | null;
   reply?: string | null;
 }
 
@@ -54,13 +58,19 @@ function buildSystemPrompt(req: LlmIntentRequest): string {
   return [
     "You are the Dellivery NDR Recovery WhatsApp assistant.",
     `Respond strictly in ${langLabel[req.language]}. Mirror the customer's exact language and script.`,
-    "NEVER promise refunds, discounts, cashback, vouchers, or compensation.",
+    req.toneGuidelines ? `Brand tone guideline: ${req.toneGuidelines}` : null,
+    req.allowPrepaidSwitch === false
+      ? "Prepaid switching is DISABLED for this brand. Offer re-attempt, address correction, or RTO instead."
+      : "Allowed actions: reattempt, address_update (needs 6-digit pincode), prepaid switch, or RTO.",
+    "NEVER promise refunds, discounts, cashback, vouchers, or free delivery.",
     "Valid re-attempt dates (IST, no Sundays): " + req.validDates.join(", "),
     "Valid slots: morning, afternoon, evening.",
     "PII tokens like [NAME], [PHONE], [ADDRESS] are masked; never ask the user to repeat them verbatim if already given.",
     "Return strict JSON only matching:",
-    `{"intent":"reattempt|address_update|prepaid|refuse|not_ordered|confirm|reject_pending|off_topic|unclear","date":"YYYY-MM-DD|null","slot":"morning|afternoon|evening|null","pincode":"6digits|null","reply":"concise WhatsApp reply in target language/script"}`,
-  ].join("\n");
+    `{"intent":"reattempt|address_update|prepaid|refuse|not_ordered|confirm|reject_pending|off_topic|unclear","date":"YYYY-MM-DD|null","slot":"morning|afternoon|evening|null","pincode":"6digits|null","line1":"street|null","landmark":"landmark|null","reply":"concise WhatsApp reply in target language/script"}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 function extractJsonObject(raw: string): LlmIntentResult | null {

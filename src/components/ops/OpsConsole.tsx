@@ -22,8 +22,12 @@ interface Metrics {
   resolved: number;
   rescued: number;
   rescuedPct: number;
+  rtoCount: number;
+  rtoRatePct: number;
   avgTimeToResolveMinutes: number;
+  medianTimeToResolveMinutes: number;
   estSavingsInr: number;
+  estCostPerRescuedInr: number;
 }
 
 interface ShipmentRow {
@@ -326,19 +330,24 @@ export function OpsConsole() {
               {metrics ? `${metrics.rescuedPct}%` : "—"}
             </p>
             <p className="mt-0.5 text-xs text-[#5E6C84]">
-              {metrics?.rescued ?? 0} rescued · est. ₹{(metrics?.estSavingsInr ?? 0).toLocaleString("en-IN")} saved
+              {metrics?.rescued ?? 0} rescued · RTO {metrics ? `${metrics.rtoRatePct}%` : "—"} (target &lt;24%)
             </p>
           </div>
 
           <div className="rounded-lg border border-[#DFE1E6] bg-white p-4">
             <div className="flex items-center justify-between text-xs font-medium text-[#5E6C84]">
-              <span>Avg Time to Resolve</span>
+              <span>Median Resolve / Cost</span>
               <Clock className="h-4 w-4 text-[#0052CC]" />
             </div>
             <p className="mt-2 text-2xl font-bold text-[#172B4D]">
-              {metrics ? `${metrics.avgTimeToResolveMinutes}m` : "—"}
+              {metrics ? `${metrics.medianTimeToResolveMinutes}m` : "—"}
+              <span className="ml-2 text-sm font-medium text-[#5E6C84]">
+                {metrics ? `· ₹${metrics.estCostPerRescuedInr}/rescued` : ""}
+              </span>
             </p>
-            <p className="mt-0.5 text-xs text-[#5E6C84]">First outreach → TMS outcome</p>
+            <p className="mt-0.5 text-xs text-[#5E6C84]">
+              Target &lt;120m · ≤₹10/rescued · est. ₹{(metrics?.estSavingsInr ?? 0).toLocaleString("en-IN")} saved
+            </p>
           </div>
         </section>
 

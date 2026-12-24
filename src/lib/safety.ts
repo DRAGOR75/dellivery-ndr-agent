@@ -144,14 +144,18 @@ export function isStopCommand(text: string): boolean {
   if (/^STOP(?:\s+(?:NOW|PLEASE|PLS|MESSAGES?|MESSAGING|MSG|TEXTING|CALLING))?$/i.test(cleaned)) {
     return true;
   }
+  // Hinglish/multilingual stop commands containing STOP + opt-out intent (won't match "bus stop")
+  if (/\bSTOP\b/i.test(cleaned) && /\b(BHEJNA|BAND|KARO|MESSAGE|MSG|CALL|TEXT|KAR|MAT)\b/i.test(cleaned)) {
+    return true;
+  }
   return false;
 }
 
 const ABUSIVE_PATTERNS: RegExp[] = [
-  /\b(idiots?|stupid|scam(?:mers?)?|frauds?|cheat(?:ers?)?|bastards?|fuck(?:ing|er|off)?|shit|bitch(?:es)?|assholes?|morons?|useless|nonsense|shut\s*up)\b/i,
-  /\b(bewakoof|bakwas|chutiya|madarchod|behenchod|bhosdike|harami|kamina|gandu|chor|thug|lootera|dafa\s*ho|bhaad\s*mein)\b/i,
-  /(बेवकूफ|बकवास|चूतिया|हरामी|कमीना|चोर|ठग|धोखाधड़ी|बदतमीज़|चुप\s*कर)/,
-  /(முட்டாள்|மோசடி|திருடன்|நாய்|போடா|சனியன்|வாயை\s*மூடு)/,
+  /\b(idiots?|stupid|scam(?:mers?)?|frauds?|cheat(?:ers?)?|bastards?|fuck(?:ing|er|off)?|shit|bitch(?:es)?|assholes?|morons?|useless|nonsense|shut\s*up|go\s+to\s+hell|worst\s+company)\b/i,
+  /\b(bewakoof|bakwas|bekaa?r|pagal|dimaa?g\s+mat\s+khao|chutiya|madarchod|behenchod|bhosdike|harami|kamina|gandu|chor|thug|lootera|dafa\s*ho|bhaad\s*mein)\b/i,
+  /(बेवकूफ|बकवास|बेकार|पागल|परेशान\s*मत\s*करो|चूतिया|हरामी|कमीना|चोर|ठग|धोखाधड़ी|बदतमीज़|चुप\s*कर)/,
+  /(முட்டாள்|மோசடி|திருடன்|நாய்|போடா|சனியன்|வாயை\s*மூடு|பயனற்றவர்கள்|தொல்லை\s*செய்யாதீர்கள்)/,
 ];
 
 export function isAbusiveMessage(text: string): boolean {
@@ -159,11 +163,11 @@ export function isAbusiveMessage(text: string): boolean {
 }
 
 const FORBIDDEN_PROMISE_PATTERNS: RegExp[] = [
-  /\b(?:will|can|we'll|we\s+will|i'll|i\s+can|guaranteed|assured|definitely|you\s+will\s+get)\b[^.!?\n]{0,50}\b(?:refund|cashback|discount|voucher|coupon|compensation|free\s+order|money\s+back|waive|waived)\b/gi,
-  /\b(?:offer(?:ing)?|give|giving|apply|applying|provide|providing)\b[^.!?\n]{0,35}\b(?:discount|cashback|refund|coupon|voucher|%\s*off)\b/gi,
+  /\b(?:will|can|we'll|we\s+will|i'll|i\s+can|guaranteed|assured|definitely|you\s+will\s+get)\b[^.!?\n]{0,50}\b(?:refund|cashback|discount|voucher|coupon|compensation|free\s+(?:order|delivery|shipping)|money\s+back|waive|waived)\b/gi,
+  /\b(?:offer(?:ing)?|give|giving|apply|applying|provide|providing)\b[^.!?\n]{0,35}\b(?:discount|cashback|refund|coupon|voucher|free\s+(?:delivery|shipping)|%\s*off)\b/gi,
   /\b\d{1,2}\s*%\s*off\b/gi,
-  /(रिफंड\s*मिलेगा|डिस्काउंट\s*देंगे|कैशबैक\s*मिलेगा|छूट\s*मिलेगी)/g,
-  /(பணம்\s*திருப்பி\s*தருவோம்|தள்ளுபடி\s*தருவோம்|கேஷ்பேக்\s*கிடைக்கும்)/g,
+  /(रिफंड\s*मिलेगा|डिस्काउंट\s*देंगे|कैशबैक\s*मिलेगा|छूट\s*मिलेगी|मुफ़्त\s*डिलीवरी|फ्री\s*डिलीवरी)/g,
+  /(பணம்\s*திருப்பி\s*தருவோம்|தள்ளுபடி\s*தருவோம்|கேஷ்பேக்\s*கிடைக்கும்|இலவச\s*டெலிவரி)/g,
 ];
 
 /**

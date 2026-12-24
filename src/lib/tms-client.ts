@@ -419,7 +419,7 @@ export class TmsClient {
       "payment_mode",
       `/v1/shipments/${encodeURIComponent(awb)}/payment-mode`,
       { mode },
-      (shipment) => (shipment.payment_mode ?? "").toLowerCase() === mode
+      (shipment) => (shipment.payment_mode ?? "").toLowerCase().startsWith(mode)
     );
   }
 

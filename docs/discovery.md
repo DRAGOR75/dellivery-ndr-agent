@@ -1,50 +1,61 @@
 # Discovery Note — Dellivery NDR Recovery AI Agent
 
-> **Evidence Note:** This note is grounded in the live Dellivery sandbox TMS dataset inspected on 2026-12-23 (2,000 NDR events across 10 D2C brands) and the project brief. Specific quotes/SLAs from the Pilot Pack client brief and kick-off call transcript should be reconciled here once those files are committed under `./data/`.
+> **Evidence Note:** Grounded in the Dellivery Pilot Pack v1.1 under [`data/pilot-pack/`](../data/pilot-pack/):
+> - [`client_brief.md`](../data/pilot-pack/client_brief.md) — Ritu Malhotra (Head of Last-Mile Operations, Dellivery)
+> - [`kickoff_transcript.md`](../data/pilot-pack/kickoff_transcript.md) — Kick-off call with Ritu (Ops head), Karan (TMS engineer), and Fatima (NDR desk lead)
+> - [`ndr_events.jsonl`](../data/pilot-pack/ndr_events.jsonl) — 2,000 NDR events across 10 D2C brands (`613` with `preferred_language: null`)
+> - [`sample_conversations.jsonl`](../data/pilot-pack/sample_conversations.jsonl) — 300 labeled multilingual conversations with gold outcomes
 
 ## 1. Problem & Business Impact
-Every failed Cash-on-Delivery (COD) shipment that turns into a Return-to-Origin (RTO) costs **₹150–₹200** in reverse logistics, packaging, and lost margin. Across a single sandbox tenant's **2,000 open NDR events**, preventable RTO losses represent **₹3.0L–₹4.0L** per batch.
+- About **18%** of Cash-on-Delivery (COD) shipments fail on the first attempt (NDR).
+- Each Return-to-Origin (RTO) costs the brand **₹150–₹200** in two-way freight, and brands are churning over RTO rates.
+- Across a single 2,000-event sandbox batch, preventable RTO losses represent **₹3.0L–₹4.0L**.
+- Ritu's pilot economics constraint: **cost per rescued shipment must stay ≤ ₹10** (*"If it's more than ten rupees I need a story for finance."*).
 
 ## 2. Users & Stakeholders
 | Role | Primary Need |
 | :--- | :--- |
-| **COD Shoppers** (EN / Hinglish / हिंदी / தமிழ்) | Frictionless, native-script WhatsApp reply to reschedule, fix address, or pay prepaid — without repeated phone calls. |
-| **Dellivery Ops Agents** | Single console to monitor recovery rates, inspect per-shipment audit timelines, and take over escalated/edge-case threads. |
-| **D2C Brand Partners** (`Wakefit`, `Plum`, `boAt`, `Mamaearth`, `Snitch`, `Bewakoof`, `Sugar Cosmetics`, `The Souled Store`, `Lenskart Lite`, `Bombay Shaving Co`) | Higher re-attempt conversion, lower RTO %, strict brand safety (no unauthorized discounts/refunds). |
+| **COD Shoppers** (`en` / `hinglish` / `hi` / `ta`) | Fast, native-script chat reply to pick a slot, fix address, or pay online — without repeated calls. Half of north-India shoppers reply in Romanized **Hinglish**, Tamil Nadu mostly in **Tamil script**, and older UP/Bihar shoppers in **Devanagari Hindi**. |
+| **Gurugram NDR Desk (40 agents, led by Fatima)** | Single screen to see every conversation, handle escalated/abusive/no-reply threads, and jump in anytime with Human Takeover. |
+| **Last-Mile Ops Leadership (Ritu Malhotra)** | Rescue rate, RTO rate, median time to resolve, and cost per rescued shipment visible in one console. |
+| **TMS Engineering (Karan)** | Safe integration that polls paginated `/v1/ndr` (50/page; webhooks can drop events), respects `30 req/min`, sends `Idempotency-Key` on writes, checks pincodes before address updates, and honors `/opt-out` on `STOP`. |
+| **D2C Brand Partners** (`Wakefit`, `Plum`, `boAt`, `Mamaearth`, `Snitch`, `Bewakoof`, `Sugar Cosmetics`, `The Souled Store`, `Lenskart Lite`, `Bombay Shaving Co`) | Lower RTO % and strict brand safety — **zero unauthorized promises** of refunds, discounts, or free delivery (*"Last year someone on the desk offered 10% off to save an RTO and the brand billed us."*). |
 
 ## 3. Today's Manual Calling Process (Baseline)
-1. Delivery partner marks a shipment as NDR (`CUSTOMER_NOT_REACHABLE`, `ADDRESS_ISSUE`, `COD_NOT_READY`, `CUSTOMER_REFUSED`, `FUTURE_DELIVERY_REQUESTED`).
-2. Ops teams manually export/call customers during business hours — high unanswered-call rate, language mismatch, and inconsistent notes back to the TMS.
-3. Unresolved shipments age past the re-attempt window and automatically trigger RTO.
+1. Courier marks shipment failed (`CUSTOMER_NOT_REACHABLE`: 757, `ADDRESS_ISSUE`: 462, `FUTURE_DELIVERY_REQUESTED`: 270, `CUSTOMER_REFUSED`: 266, `COD_NOT_READY`: 245 in the 2,000-event pack).
+2. A **40-person NDR desk in Gurugram** calls customers from a spreadsheet.
+3. They reach only **~35%** of customers — usually **after** the courier has already marked the shipment for return.
 
-## 4. Success Metrics
-- **RTO Rate Reduction:** Lower % of NDR shipments ending in `rto_confirmed` (each rescued order saves ₹150–₹200).
-- **Re-attempt Success / Rescued %:** `(rescheduled + address_updated + converted_prepaid) / contacted`.
-- **Avg Time to Resolve:** Elapsed minutes from first outreach (`firstContactedAt`) to TMS outcome (`resolvedAt`).
-- **Safety & Compliance:** 0 unauthorized refund/discount promises; 0 PII leaks to LLM prompts/logs; 100% immediate `"STOP"` opt-out compliance.
-- **Reliability:** 0 double-reschedules or duplicate writes under TMS 5xx / dropped-response chaos.
+## 4. 4-Week Pilot Success Metrics & Targets
+| Metric | Baseline | 4-Week Target | Implementation |
+| :--- | :--- | :--- | :--- |
+| **Outreach SLA** | Manual spreadsheet calls | **< 30 minutes** from failed attempt | `startConversationFromNdr()` + `/api/tms/sync` |
+| **RTO Rate (pilot brands)** | **31%** | **< 24%** | Tracked in `/api/metrics` (`rtoRatePct`) & `/ops` |
+| **Re-attempt Success / Rescued %** | ~35% desk reach | **> 70%** | Tracked in `/api/metrics` (`rescuedPct`) & `/ops` |
+| **Median Time to Resolve** | Hours / after RTO | **< 2 hours (120 min)** | Tracked in `/api/metrics` (`medianTimeToResolveMinutes`) |
+| **Unit Economics** | Manual 40-person desk | **≤ ₹10 / rescued shipment** | Modeled estimate in `/api/metrics` (`estCostPerRescuedInr`) |
+| **Safety & Legal** | Ad-hoc calls | **0** phone/address leaks to third-party AI logs; **0** refund/discount/free-delivery promises; **100%** `STOP` opt-out compliance | `maskPII()`, `enforceNoPromisePolicy()`, immediate `/opt-out` |
+| **Reliability** | Double-booked couriers | **0** double-reschedules on TMS 5xx/dropped responses | Deterministic `Idempotency-Key` + `GET /v1/shipments/{awb}` check before retry |
 
-## 5. Scope vs. Non-Scope (5-Day FDE Prototype)
-**In Scope**
-- Robust TMS client (pagination, `<30 req/min` rate limit + `429 Retry-After`, backoff on `5xx`, idempotent write-backs with post-failure state verification).
-- Multilingual WhatsApp-style recovery agent mirroring English, Hinglish, Hindi (Devanagari), and Tamil script.
-- Tailored openings by failure reason, explicit confirmation gate before TMS writes, 6-digit pincode serviceability check, prepaid switch, 1-reminder cap, polite refusal/abuse closure.
-- Ops Console (`/ops`) with live KPIs, filters, timeline side panel, and working Human Takeover toggle.
-- Exact automated eval hooks (`/api/eval/conversations`, `/api/eval/conversations/[id]/messages`) behind `ENABLE_EVAL_HOOKS=true`.
+## 5. Key Operational Rules (From Brief & Kick-off)
+- **Re-attempt window:** Today to **+3 days (IST)**, **no Sundays**; slots: `morning`, `afternoon`, `evening`.
+- **Address fixes:** Require house/flat details, landmark, and **6-digit serviceable pincode**; call `GET /v1/pincodes/{pincode}` before writing address (reject 5-digit typos and preserve partial address across turns).
+- **COD not ready:** Switch shipment to `prepaid` (TMS sends payment link). Never offer discounts.
+- **"Never ordered this":** Clarify once; if customer insists, confirm RTO — do not argue.
+- **No reply:** Send **at most 1 reminder**, then hand off to ops (`humanTakeover: true`).
+- **Abusive customers:** End politely with no argument and no TMS write-back.
+- **STOP:** Call TMS `/opt-out` immediately and send nothing further.
+- **Polling + webhooks:** Poll paginated `/v1/ndr` (50/page) because webhooks occasionally drop events.
 
-**Out of Scope**
-- Live WhatsApp Business API / Meta BSP webhook billing integration (simulated via WhatsApp-style web UI).
-- Automated payment gateway checkout links (switches TMS payment mode to `prepaid` after confirmation).
-- Refund/discount authorization workflows (explicitly blocked by safety guardrails).
-- Multi-tenant RBAC/SSO login for Ops Console.
+## 6. Automated Eval Benchmark
+- [`scripts/eval-sample-conversations.ts`](../scripts/eval-sample-conversations.ts) replays all **300 labeled conversations** from `data/pilot-pack/sample_conversations.jsonl` offline against `startConversationFromNdr()`, `processCustomerMessage()`, and `sendSingleReminder()`.
+- Run anytime with:
+  ```bash
+  npx tsx scripts/eval-sample-conversations.ts
+  ```
 
-## 6. Key Risks & Mitigations
-| Risk | Mitigation |
-| :--- | :--- |
-| **TMS Chaos (30 req/min, 5xx, dropped write responses)** | Sliding-window limiter (`28 req/min`), `Retry-After` honoring, deterministic `Idempotency-Key`, and mandatory `GET /v1/shipments/{awb}` state check before retrying uncertain writes. |
-| **Invalid re-attempt dates** | Strict IST calendar enforcement: today through +3 days, excluding Sundays; agent explains and offers valid alternatives. |
-| **Unserviceable corrected pincodes** | Live `GET /v1/pincodes/{pincode}` check logged to timeline before confirmation; prompts for alternate pincode or RTO if unserviceable. |
-| **PII leakage to LLM or logs** | `maskPII()` runs on every message and structured log payload before LLM invocation or persistence in `TimelineEvent`. |
-| **Schema mismatch (`reason_code` casing)** | Normalized parser handles both `/v1/ndr` uppercase enums (`CUSTOMER_NOT_REACHABLE`) and `/v1/sandbox/ndr` lowercase values (`unreachable`). |
-| **Abusive users / opt-out compliance** | Immediate `"STOP"` opt-out triggers TMS `/opt-out` and halts replies; abusive messages close politely on turn 1. |
-| **Prompt-injected refund/discount promises** | Deterministic post-generation `enforceNoPromisePolicy()` filter replaces any violating output before sending. |
+## 7. Out of Scope (5-Day Prototype)
+- Live Meta WhatsApp Business API / BSP billing integration (simulated via `/chat/[conversationId]`).
+- Payment gateway link generation inside chat (TMS sends the link after `/payment-mode` write-back).
+- Refund, discount, or free-delivery authorization workflows (explicitly blocked by safety guardrails).
+- Multi-tenant RBAC/SSO login for `/ops`.

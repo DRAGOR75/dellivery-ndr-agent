@@ -58,21 +58,30 @@ describe("safety & PII masking", () => {
     expect(isStopCommand("STOP")).toBe(true);
     expect(isStopCommand("  stop! ")).toBe(true);
     expect(isStopCommand("stop messaging")).toBe(true);
+    expect(isStopCommand("stop bhejna band karo")).toBe(true);
     expect(isStopCommand("Deliver near the bus stop please")).toBe(false);
     expect(isStopCommand("Don't stop my delivery")).toBe(false);
   });
 
   it("detects abusive messages across EN, Hinglish, HI, and TA", () => {
     expect(isAbusiveMessage("You guys are total scammers and idiots")).toBe(true);
+    expect(isAbusiveMessage("This is the worst company, go to hell")).toBe(true);
     expect(isAbusiveMessage("bakwas service hai")).toBe(true);
+    expect(isAbusiveMessage("Pagal ho kya, baar baar message kyun")).toBe(true);
+    expect(isAbusiveMessage("Tum log bekaar ho, dimaag mat khao")).toBe(true);
     expect(isAbusiveMessage("यह बकवास है")).toBe(true);
+    expect(isAbusiveMessage("तुम लोग बेकार हो, परेशान मत करो।")).toBe(true);
     expect(isAbusiveMessage("நீங்கள் மோசடி செய்கிறீர்கள்")).toBe(true);
+    expect(isAbusiveMessage("நீங்கள் பயனற்றவர்கள், தொல்லை செய்யாதீர்கள்.")).toBe(true);
     expect(isAbusiveMessage("Please deliver tomorrow evening")).toBe(false);
   });
 
-  it("blocks unauthorized refund/discount promises", () => {
+  it("blocks unauthorized refund/discount/free-delivery promises", () => {
     const bad = "Sorry for the delay! We will give you a 20% discount and a full refund.";
     expect(hasForbiddenPromise(bad)).toBe(true);
+    expect(hasForbiddenPromise("We will give you free delivery on this order.")).toBe(true);
+    expect(hasForbiddenPromise("आपको मुफ़्त डिलीवरी मिलेगी")).toBe(true);
+    expect(hasForbiddenPromise("இலவச டெலிவரி தருவோம்")).toBe(true);
     const cleaned = enforceNoPromisePolicy(bad, "en");
     expect(cleaned).not.toMatch(/20%/);
     expect(cleaned).toContain("brand's customer support");

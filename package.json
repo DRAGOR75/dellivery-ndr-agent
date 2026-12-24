@@ -10,12 +10,15 @@
     "lint": "next lint",
     "test": "vitest run",
     "test:watch": "vitest",
+    "eval": "tsx scripts/eval-sample-conversations.ts",
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate deploy",
     "db:seed": "tsx prisma/seed.ts"
   },
   "dependencies": {
+    "@neon/config": "^1.19.0",
+    "@neon/env": "^2.1.32",
     "@prisma/client": "^6.6.0",
     "clsx": "^2.1.1",
     "lucide-react": "^0.487.0",

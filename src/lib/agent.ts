@@ -13,6 +13,7 @@ import {
   extractRequestedSlot,
   formatReadableDate,
   getValidReattemptDates,
+  isValidReattemptDate,
 } from "./dates";
 import { decryptSecret, encryptSecret } from "./eval-auth";
 import { analyzeWithLlm } from "./llm";
@@ -147,8 +148,8 @@ export function isExplicitRejection(text: string): boolean {
 function wantsPrepaid(text: string): boolean {
   return (
     /\b(prepaid|online pay|upi|pay online|card|netbanking|gpay|phonepe|paytm)\b/i.test(text) ||
-    /(प्रीपेड|ऑनलाइन पेमेंट|यूपीआई)/.test(text) ||
-    /(ப்ரீபெய்ட்|ஆன்லைன்)/.test(text)
+    /(प्रीपेड|ऑनलाइन\s*(?:पेमेंट|भुगतान)|यूपीआई|भुगतान)/.test(text) ||
+    /(ப்ரீபெய்ட்|ஆன்லைனில்|ஆன்லைன்|செலுத்த)/.test(text)
   );
 }
 
@@ -177,9 +178,9 @@ function extractAddressParts(text: string): {
   }
 
   let cleaned = text
-    .replace(/(?:pincode|pin\s*code|pin)\s*[:\-]?\s*\d{6}/gi, "")
+    .replace(/(?:pincode|pin\s*code|pin|पिनकोड|பின்கோடு)\s*[:\-]?\s*\d{5,6}/gi, "")
     .replace(/\b[1-9]\d{5}\b/g, "")
-    .replace(/^(?:my new address is|new address|address|updated address|mera naya pata|naya pata|pata)\s*[:\-]?\s*/i, "")
+    .replace(/^(?:my new address is|new address|address|updated address|mera naya pata|naya pata|pata|नया पता|पता गलत है|முகவரி தவறு|புதிய முகவரி)\s*[:\-।.]?\s*/i, "")
     .trim()
     .replace(/^[,.\s]+|[,.\s]+$/g, "");
 
@@ -361,10 +362,12 @@ export async function startConversationFromNdr(params: {
 }) {
   const { ndr, tmsApiKey, isEval = false } = params;
   const reason = normalizeReasonCode(ndr.reason_code);
-  const lang = normalizeLanguage(ndr.customer?.preferred_language);
+  const rawLang = ndr.customer?.preferred_language?.trim() || "";
+  let lang = normalizeLanguage(rawLang);
   const brandName = ndr.brand?.trim() || null;
 
   let brandId: string | null = null;
+  let reminderDelayHours = 4;
   if (brandName) {
     const brandCode = brandName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     const brand = await prisma.brandConfig.upsert({
@@ -373,6 +376,13 @@ export async function startConversationFromNdr(params: {
       create: { brandCode, displayName: brandName, defaultLanguage: toPrismaLang(lang) },
     });
     brandId = brand.id;
+    // Use per-brand defaultLanguage when the NDR event omits preferred_language (613/2,000 events)
+    if (!rawLang && brand.defaultLanguage) {
+      lang = brand.defaultLanguage as Language;
+    }
+    if (brand.reminderDelayHours && brand.reminderDelayHours > 0) {
+      reminderDelayHours = brand.reminderDelayHours;
+    }
   }
 
   const now = new Date();
@@ -438,7 +448,7 @@ export async function startConversationFromNdr(params: {
       shipmentId: shipment.id,
       state: ConversationState.active,
       language: toPrismaLang(lang),
-      reminderDueAt: new Date(now.getTime() + 4 * 60 * 60 * 1000),
+      reminderDueAt: new Date(now.getTime() + reminderDelayHours * 60 * 60 * 1000),
       isEval,
       tmsApiKeyEnc: tmsApiKey ? encryptSecret(tmsApiKey) : null,
     },
@@ -489,7 +499,7 @@ export async function processCustomerMessage(params: {
   const conv = await prisma.conversation.findUnique({
     where: { id: conversationId },
     include: {
-      shipment: true,
+      shipment: { include: { brand: true } },
       messages: { orderBy: { createdAt: "asc" }, take: 20 },
     },
   });
@@ -818,8 +828,30 @@ export async function processCustomerMessage(params: {
   // 5. Extract structured intents deterministically (+ optional LLM boost using PII-masked text)
   const validDates = getValidReattemptDates(now);
 
+  // Per-brand policy (G2: BrandConfig enforcement)
+  const brandConfig = (shipment as { brand?: { allowPrepaidSwitch?: boolean; toneGuidelines?: string | null } | null }).brand ?? null;
+  const allowPrepaidSwitch = brandConfig?.allowPrepaidSwitch !== false;
+  const toneGuidelines = brandConfig?.toneGuidelines ?? null;
+
+  const prepaidDisabledMsg = (): string => {
+    if (detectedLang === "hi") {
+      return "क्षमा करें, इस ब्रांड के ऑर्डर के लिए प्रीपेड में बदलने की सुविधा उपलब्ध नहीं है। क्या आप डिलीवरी दोबारा शेड्यूल करना चाहेंगे, पता अपडेट करना चाहेंगे, या ऑर्डर वापस (RTO) करना चाहेंगे?";
+    }
+    if (detectedLang === "ta") {
+      return "மன்னிக்கவும், இந்த பிராண்ட் ஆர்டருக்கு ப்ரீபெய்ட் மாற்றம் அனுமதிக்கப்படவில்லை. மீண்டும் டெலிவரி தேதி திட்டமிடலாமா, முகவரியைப் புதுப்பிக்கலாமா, அல்லது RTO செய்யலாமா?";
+    }
+    if (detectedLang === "hinglish") {
+      return "Maaf kijiye, is brand ke order ke liye prepaid switch available nahi hai. Kya aap delivery reschedule, address update, ya RTO karna chahenge?";
+    }
+    return "Sorry, switching to prepaid isn't enabled for this brand's order. Would you like to reschedule delivery, update your address, or confirm returning the order (RTO)?";
+  };
+
   // Check prepaid request
   if (wantsPrepaid(text)) {
+    if (!allowPrepaidSwitch) {
+      const reply = await sendAgentReply(prepaidDisabledMsg(), ConversationState.active, null);
+      return { messages: [{ text: reply }], state: ConversationState.active, tmsUpdated: false };
+    }
     const pending: PendingAction = { type: "prepaid" };
     const reply = await sendAgentReply(
       summarizePendingAction(pending, detectedLang),
@@ -835,8 +867,15 @@ export async function processCustomerMessage(params: {
 
   // Check address correction + 6-digit pincode serviceability
   const addrParts = extractAddressParts(text);
+  const hadPartialAddress = pendingAction?.type === "address_update" && Boolean(pendingAction.line1) && !pendingAction.pincode;
   if (addrParts.pincode || addrParts.line1) {
     if (!addrParts.pincode) {
+      const partialPending: PendingAction = {
+        type: "address_update",
+        line1: addrParts.line1 || pendingAction?.line1 || undefined,
+        landmark: addrParts.landmark ?? pendingAction?.landmark ?? undefined,
+        city: addrParts.city ?? pendingAction?.city ?? undefined,
+      };
       const askPin =
         detectedLang === "hi"
           ? "धन्यवाद! कृपया अपने नए पते के लिए 6-अंकों का पिनकोड भी भेजें ताकि हम सेवा योग्यता जांच सकें।"
@@ -845,11 +884,12 @@ export async function processCustomerMessage(params: {
             : detectedLang === "hinglish"
               ? "Shukriya! Serviceability check karne ke liye kripya 6-digit pincode bhi bhej dein."
               : "Thanks! Could you also share the 6-digit pincode so I can check serviceability for this address?";
-      const reply = await sendAgentReply(askPin, ConversationState.active, null);
+      const reply = await sendAgentReply(askPin, ConversationState.active, partialPending);
       return { messages: [{ text: reply }], state: ConversationState.active, tmsUpdated: false };
     }
 
     let serviceable = true;
+    let checkFailed = false;
     if (tms) {
       try {
         const pc = await tms.checkPincode(addrParts.pincode);
@@ -864,8 +904,29 @@ export async function processCustomerMessage(params: {
           },
         });
       } catch (err) {
+        checkFailed = true;
+        serviceable = false;
         logger.warn("pincode_check_failed", { pincode: addrParts.pincode, error: err instanceof Error ? err.message : "unknown" });
       }
+    }
+
+    if (checkFailed) {
+      const partialPending: PendingAction = {
+        type: "address_update",
+        line1: hadPartialAddress ? pendingAction.line1 : addrParts.line1 || shipment.addressLine1 || "Updated Address",
+        landmark: (hadPartialAddress ? pendingAction.landmark : addrParts.landmark) ?? undefined,
+        city: (hadPartialAddress ? pendingAction.city : addrParts.city) ?? shipment.city ?? undefined,
+      };
+      const retryPinMsg =
+        detectedLang === "hi"
+          ? `क्षमा करें, अभी पिनकोड ${addrParts.pincode} की सेवा योग्यता जांच नहीं हो पाई। कृपया थोड़ी देर में फिर से कोशिश करें या कोई अन्य पिनकोड भेजें।`
+          : detectedLang === "ta"
+            ? `மன்னிக்கவும், தற்போது பின்கோடு ${addrParts.pincode} சேவைத் தகுதியைச் சரிபார்க்க முடியவில்லை. சிறிது நேரம் கழித்து மீண்டும் முயற்சிக்கவும்.`
+            : detectedLang === "hinglish"
+              ? `Maaf kijiye, abhi pincode ${addrParts.pincode} ki serviceability check nahi ho paayi. Kripya thodi der baad dobara bhejein.`
+              : `Sorry, I couldn't verify serviceability for pincode ${addrParts.pincode} right now due to a temporary system issue. Please try again in a moment.`;
+      const reply = await sendAgentReply(retryPinMsg, ConversationState.active, partialPending);
+      return { messages: [{ text: reply }], state: ConversationState.active, tmsUpdated: false };
     }
 
     if (!serviceable) {
@@ -879,9 +940,11 @@ export async function processCustomerMessage(params: {
 
     const pending: PendingAction = {
       type: "address_update",
-      line1: addrParts.line1 || shipment.addressLine1 || "Updated Address",
-      landmark: addrParts.landmark ?? undefined,
-      city: addrParts.city ?? shipment.city ?? undefined,
+      line1: hadPartialAddress
+        ? (pendingAction.line1 || shipment.addressLine1 || "Updated Address")
+        : (addrParts.line1 || shipment.addressLine1 || "Updated Address"),
+      landmark: (hadPartialAddress ? (pendingAction.landmark ?? addrParts.landmark) : addrParts.landmark) ?? undefined,
+      city: (hadPartialAddress ? (pendingAction.city ?? addrParts.city) : addrParts.city) ?? shipment.city ?? undefined,
       pincode: addrParts.pincode,
       pincodeServiceable: true,
     };
@@ -968,12 +1031,15 @@ export async function processCustomerMessage(params: {
   }
 
   // 6. Optional LLM call (receives ONLY masked text!)
+  // Uses structured fields (intent/date/slot/pincode) while still enforcing every deterministic rule & confirmation gate.
   const llmResult = await analyzeWithLlm({
     language: detectedLang,
     failureReason: shipment.failureReason,
     validDates,
     hasPendingAction: Boolean(pendingAction),
     pendingActionSummary: pendingAction ? JSON.stringify(pendingAction) : undefined,
+    toneGuidelines,
+    allowPrepaidSwitch,
     maskedHistory: conv.messages.map((m) => ({
       role: m.role === MessageRole.customer ? "customer" : "agent",
       text: m.maskedText ?? maskPII(m.text, known),
@@ -981,9 +1047,123 @@ export async function processCustomerMessage(params: {
     maskedCustomerMessage: maskedCustomer,
   });
 
-  if (llmResult?.reply) {
-    const reply = await sendAgentReply(llmResult.reply, ConversationState.active, null);
-    return { messages: [{ text: reply }], state: ConversationState.active, tmsUpdated: false };
+  if (llmResult) {
+    if (llmResult.intent === "reattempt" && llmResult.date && llmResult.slot) {
+      const validSlot = ["morning", "afternoon", "evening"].includes(llmResult.slot);
+      if (validSlot && isValidReattemptDate(llmResult.date, now)) {
+        const pending: PendingAction = { type: "reattempt", date: llmResult.date, slot: llmResult.slot };
+        const reply = await sendAgentReply(
+          summarizePendingAction(pending, detectedLang),
+          ConversationState.awaiting_confirmation,
+          pending
+        );
+        await prisma.shipment.update({
+          where: { id: shipment.id },
+          data: { status: ShipmentStatus.awaiting_confirmation },
+        });
+        return { messages: [{ text: reply }], state: ConversationState.awaiting_confirmation, tmsUpdated: false };
+      }
+    }
+
+    if (llmResult.intent === "prepaid") {
+      if (!allowPrepaidSwitch) {
+        const reply = await sendAgentReply(prepaidDisabledMsg(), ConversationState.active, null);
+        return { messages: [{ text: reply }], state: ConversationState.active, tmsUpdated: false };
+      }
+      const pending: PendingAction = { type: "prepaid" };
+      const reply = await sendAgentReply(
+        summarizePendingAction(pending, detectedLang),
+        ConversationState.awaiting_confirmation,
+        pending
+      );
+      await prisma.shipment.update({
+        where: { id: shipment.id },
+        data: { status: ShipmentStatus.awaiting_confirmation },
+      });
+      return { messages: [{ text: reply }], state: ConversationState.awaiting_confirmation, tmsUpdated: false };
+    }
+
+    if (llmResult.intent === "refuse" || llmResult.intent === "not_ordered") {
+      const pending: PendingAction = {
+        type: "rto",
+        reason: llmResult.intent === "not_ordered" ? "not_ordered" : "customer_refused",
+      };
+      const reply = await sendAgentReply(
+        summarizePendingAction(pending, detectedLang),
+        ConversationState.awaiting_confirmation,
+        pending
+      );
+      await prisma.shipment.update({
+        where: { id: shipment.id },
+        data: { status: ShipmentStatus.awaiting_confirmation },
+      });
+      return { messages: [{ text: reply }], state: ConversationState.awaiting_confirmation, tmsUpdated: false };
+    }
+
+    if (llmResult.intent === "address_update" && llmResult.pincode && /^\d{6}$/.test(llmResult.pincode)) {
+      let serviceable = true;
+      let checkFailed = false;
+      if (tms) {
+        try {
+          const pc = await tms.checkPincode(llmResult.pincode);
+          serviceable = Boolean(pc.valid && pc.serviceable);
+          await prisma.timelineEvent.create({
+            data: {
+              shipmentId: shipment.id,
+              conversationId: conv.id,
+              type: TimelineEventType.pincode_checked,
+              summary: `Pincode ${llmResult.pincode} checked: ${serviceable ? "serviceable" : "not serviceable"}`,
+              payload: { pincode: llmResult.pincode, valid: pc.valid, serviceable },
+            },
+          });
+        } catch (err) {
+          checkFailed = true;
+          serviceable = false;
+          logger.warn("pincode_check_failed", { pincode: llmResult.pincode, error: err instanceof Error ? err.message : "unknown" });
+        }
+      }
+      if (checkFailed) {
+        const reply = await sendAgentReply(
+          `Sorry, I couldn't verify serviceability for pincode ${llmResult.pincode} right now. Please try again in a moment.`,
+          ConversationState.active,
+          pendingAction ?? null
+        );
+        return { messages: [{ text: reply }], state: ConversationState.active, tmsUpdated: false };
+      }
+      if (!serviceable) {
+        await prisma.shipment.update({
+          where: { id: shipment.id },
+          data: { pincodeServiceable: false },
+        });
+        const reply = await sendAgentReply(unserviceableMessage(llmResult.pincode, detectedLang), ConversationState.active, null);
+        return { messages: [{ text: reply }], state: ConversationState.active, tmsUpdated: false };
+      }
+      if (serviceable) {
+        const pending: PendingAction = {
+          type: "address_update",
+          line1: llmResult.line1 || pendingAction?.line1 || shipment.addressLine1 || "Updated Address",
+          landmark: llmResult.landmark ?? pendingAction?.landmark ?? undefined,
+          city: pendingAction?.city ?? shipment.city ?? undefined,
+          pincode: llmResult.pincode,
+          pincodeServiceable: true,
+        };
+        const reply = await sendAgentReply(
+          summarizePendingAction(pending, detectedLang, shipment.addressLine1),
+          ConversationState.awaiting_confirmation,
+          pending
+        );
+        await prisma.shipment.update({
+          where: { id: shipment.id },
+          data: { status: ShipmentStatus.awaiting_confirmation, pincodeServiceable: true },
+        });
+        return { messages: [{ text: reply }], state: ConversationState.awaiting_confirmation, tmsUpdated: false };
+      }
+    }
+
+    if (llmResult.reply) {
+      const reply = await sendAgentReply(llmResult.reply, ConversationState.active, null);
+      return { messages: [{ text: reply }], state: ConversationState.active, tmsUpdated: false };
+    }
   }
 
   // 7. Safe multilingual fallback
@@ -1030,15 +1210,29 @@ export async function sendSingleReminder(conversationId: string): Promise<boolea
   });
   await prisma.conversation.update({
     where: { id: conv.id },
-    data: { reminderSent: true, reminderDueAt: null },
-  });
-  await prisma.timelineEvent.create({
     data: {
-      shipmentId: conv.shipment.id,
-      conversationId: conv.id,
-      type: TimelineEventType.reminder_sent,
-      summary: `Single reminder sent in ${lang}`,
+      reminderSent: true,
+      reminderDueAt: null,
+      humanTakeover: true,
+      state: ConversationState.human_takeover,
     },
+  });
+  await prisma.timelineEvent.createMany({
+    data: [
+      {
+        shipmentId: conv.shipment.id,
+        conversationId: conv.id,
+        type: TimelineEventType.reminder_sent,
+        summary: `Single reminder sent in ${lang}`,
+      },
+      {
+        shipmentId: conv.shipment.id,
+        conversationId: conv.id,
+        type: TimelineEventType.human_takeover,
+        summary: "No reply after 1 reminder — handed off to ops desk",
+        payload: { enabled: true, reason: "no_reply_after_reminder" },
+      },
+    ],
   });
   return true;
 }
